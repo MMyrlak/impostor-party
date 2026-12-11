@@ -9,8 +9,13 @@ from seed_words import INITIAL_WORDS
 
 load_dotenv()
 
-TURSO_DATABASE_URL = os.getenv("TURSO_DATABASE_URL", "file:local_impostor.db")
-TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN") or None
+RAW_TURSO_URL = os.getenv("TURSO_DATABASE_URL", "file:local_impostor.db").strip()
+TURSO_DATABASE_URL = (
+    RAW_TURSO_URL.replace("libsql://", "https://", 1)
+    if RAW_TURSO_URL.startswith("libsql://")
+    else RAW_TURSO_URL
+)
+TURSO_AUTH_TOKEN = os.getenv("TURSO_AUTH_TOKEN", "").strip() or None
 
 
 def get_client() -> libsql_client.ClientSync:
