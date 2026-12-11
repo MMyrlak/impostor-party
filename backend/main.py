@@ -71,6 +71,25 @@ class RoomSettingsUpdate(BaseModel):
     chaos_mode: bool = False
 
 
+class CategoryCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=60)
+    words: list[str] = Field(..., min_length=1)
+
+
+class CategoryRename(BaseModel):
+    new_name: str = Field(..., min_length=1, max_length=60)
+
+
+class WordCreate(BaseModel):
+    category: str = Field(..., min_length=1, max_length=60)
+    word: str = Field(..., min_length=1, max_length=80)
+
+
+class WordUpdate(BaseModel):
+    word: str = Field(..., min_length=1, max_length=80)
+    category: Optional[str] = Field(default=None, max_length=60)
+
+
 # ---------------------------------------------------------------------------
 # Shared Game Helpers
 # ---------------------------------------------------------------------------
@@ -397,6 +416,229 @@ def get_categories() -> dict[str, Any]:
             {"name": str(row[0]), "count": int(row[1])} for row in res.rows
         ]
         return {"categories": categories}
+
+
+@app.post("/api/categories")
+def create_category(payload: CategoryCreate) -> dict[str, Any]:
+    name = payload.name.strip()
+    cleaned_words = list(dict.fromkeys(_clean_names(payload.words)))
+    if not name or name == "Wszystkie":
+        raise HTTPException(
+            status_code=400, detail="Podaj poprawną nazwę kategorii."
+        )
+    if not cleaned_words:
+        raise HTTPException(
+            status_code=400,
+            detail="Dodaj przynajmniej jedno hasło do nowej kategorii.",
+        )
+
+    with db_session() as client:
+        existing = client.execute(
+            "SELECT 1 FROM words WHERE LOWER(category) = LOWER(?) LIMIT 1",
+            [name],
+        )
+        if existing.rows:
+            raise HTTPException(
+                status_code=400, detail="Kategoria o tej nazwie już istnieje."
+            )
+
+        statements = [
+            ("INSERT INTO words (category, word) VALUES (?, ?)", [name, w])
+            for w in cleaned_words
+        ]
+        client.batch(statements)
+        return {"name": name, "count": len(cleaned_words)}
+
+
+@app.put("/api/categories/{category_name}")
+def rename_category(
+    category_name: str, payload: CategoryRename
+) -> dict[str, Any]:
+    old_name = category_name.strip()
+    new_name = payload.new_name.strip()
+    if not new_name or new_name == "Wszystkie":
+        raise HTTPException(
+            status_code=400, detail="Podaj poprawną nową nazwę kategorii."
+        )
+
+    with db_session() as client:
+        exists = client.execute(
+            "SELECT 1 FROM words WHERE category = ? LIMIT 1", [old_name]
+        )
+        if not exists.rows:
+            raise HTTPException(
+                status_code=404, detail="Nie znaleziono tej kategorii."
+            )
+
+        if old_name != new_name:
+            conflict = client.execute(
+                "SELECT 1 FROM words WHERE LOWER(category) = LOWER(?) AND category != ? LIMIT 1",
+                [new_name, old_name],
+            )
+            if conflict.rows:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Kategoria o tej nazwie już istnieje.",
+                )
+
+            client.execute(
+                "UPDATE words SET category = ? WHERE category = ?",
+                [new_name, old_name],
+            )
+            client.execute(
+                "UPDATE game_sessions SET selected_category = ? WHERE selected_category = ?",
+                [new_name, old_name],
+            )
+            client.execute(
+                "UPDATE rooms SET selected_category = ? WHERE selected_category = ?",
+                [new_name, old_name],
+            )
+
+        return {"old_name": old_name, "new_name": new_name}
+
+
+@app.delete("/api/categories/{category_name}")
+def delete_category(category_name: str) -> dict[str, Any]:
+    name = category_name.strip()
+    with db_session() as client:
+        exists = client.execute(
+            "SELECT 1 FROM words WHERE category = ? LIMIT 1", [name]
+        )
+        if not exists.rows:
+            raise HTTPException(
+                status_code=404, detail="Nie znaleziono tej kategorii."
+            )
+
+        other_cats = client.execute(
+            "SELECT COUNT(DISTINCT category) FROM words WHERE category != ?",
+            [name],
+        )
+        if int(other_cats.rows[0][0]) == 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Nie można usunąć ostatniej kategorii w bazie.",
+            )
+
+        client.execute("DELETE FROM words WHERE category = ?", [name])
+        client.execute(
+            "UPDATE game_sessions SET selected_category = 'Wszystkie' WHERE selected_category = ?",
+            [name],
+        )
+        client.execute(
+            "UPDATE rooms SET selected_category = 'Wszystkie' WHERE selected_category = ?",
+            [name],
+        )
+        return {"deleted": True, "name": name}
+
+
+@app.get("/api/words")
+def list_words(category: Optional[str] = Query(default=None)) -> dict[str, Any]:
+    with db_session() as client:
+        if category and category != "Wszystkie":
+            res = client.execute(
+                "SELECT id, category, word FROM words WHERE category = ? ORDER BY word",
+                [category],
+            )
+        else:
+            res = client.execute(
+                "SELECT id, category, word FROM words ORDER BY category, word"
+            )
+        words = [
+            {"id": int(row[0]), "category": str(row[1]), "word": str(row[2])}
+            for row in res.rows
+        ]
+        return {"words": words}
+
+
+@app.post("/api/words")
+def add_word(payload: WordCreate) -> dict[str, Any]:
+    category = payload.category.strip()
+    word = payload.word.strip()
+    if not category or not word:
+        raise HTTPException(
+            status_code=400, detail="Podaj kategorię oraz hasło."
+        )
+
+    with db_session() as client:
+        dup = client.execute(
+            "SELECT 1 FROM words WHERE category = ? AND LOWER(word) = LOWER(?) LIMIT 1",
+            [category, word],
+        )
+        if dup.rows:
+            raise HTTPException(
+                status_code=400,
+                detail="To hasło już istnieje w tej kategorii.",
+            )
+
+        client.execute(
+            "INSERT INTO words (category, word) VALUES (?, ?)",
+            [category, word],
+        )
+        res = client.execute(
+            "SELECT id FROM words WHERE category = ? AND word = ? ORDER BY id DESC LIMIT 1",
+            [category, word],
+        )
+        word_id = int(res.rows[0][0])
+        return {"id": word_id, "category": category, "word": word}
+
+
+@app.put("/api/words/{word_id}")
+def update_word(word_id: int, payload: WordUpdate) -> dict[str, Any]:
+    new_word = payload.word.strip()
+    if not new_word:
+        raise HTTPException(status_code=400, detail="Hasło nie może być puste.")
+
+    with db_session() as client:
+        existing = client.execute(
+            "SELECT category FROM words WHERE id = ?", [word_id]
+        )
+        if not existing.rows:
+            raise HTTPException(
+                status_code=404, detail="Nie znaleziono tego hasła."
+            )
+
+        target_category = (
+            payload.category.strip()
+            if payload.category and payload.category.strip()
+            else str(existing.rows[0][0])
+        )
+        dup = client.execute(
+            "SELECT 1 FROM words WHERE category = ? AND LOWER(word) = LOWER(?) AND id != ? LIMIT 1",
+            [target_category, new_word, word_id],
+        )
+        if dup.rows:
+            raise HTTPException(
+                status_code=400,
+                detail="Takie hasło już istnieje w tej kategorii.",
+            )
+
+        client.execute(
+            "UPDATE words SET category = ?, word = ? WHERE id = ?",
+            [target_category, new_word, word_id],
+        )
+        return {"id": word_id, "category": target_category, "word": new_word}
+
+
+@app.delete("/api/words/{word_id}")
+def delete_word(word_id: int) -> dict[str, Any]:
+    with db_session() as client:
+        existing = client.execute(
+            "SELECT category FROM words WHERE id = ?", [word_id]
+        )
+        if not existing.rows:
+            raise HTTPException(
+                status_code=404, detail="Nie znaleziono tego hasła."
+            )
+
+        total = client.execute("SELECT COUNT(*) FROM words")
+        if int(total.rows[0][0]) <= 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Musi zostać przynajmniej jedno hasło w bazie.",
+            )
+
+        client.execute("DELETE FROM words WHERE id = ?", [word_id])
+        return {"deleted": True, "id": word_id}
 
 
 # ---------------------------------------------------------------------------

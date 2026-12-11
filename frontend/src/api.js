@@ -20,6 +20,39 @@ async function request(path, options = {}) {
 
 export const api = {
   getCategories: () => request("/api/categories"),
+  createCategory: (name, words) =>
+    request("/api/categories", {
+      method: "POST",
+      body: JSON.stringify({ name, words }),
+    }),
+  renameCategory: (oldName, newName) =>
+    request(`/api/categories/${encodeURIComponent(oldName)}`, {
+      method: "PUT",
+      body: JSON.stringify({ new_name: newName }),
+    }),
+  deleteCategory: (name) =>
+    request(`/api/categories/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    }),
+
+  getWords: (category) =>
+    request(
+      category
+        ? `/api/words?category=${encodeURIComponent(category)}`
+        : "/api/words"
+    ),
+  addWord: (category, word) =>
+    request("/api/words", {
+      method: "POST",
+      body: JSON.stringify({ category, word }),
+    }),
+  updateWord: (wordId, word, category) =>
+    request(`/api/words/${wordId}`, {
+      method: "PUT",
+      body: JSON.stringify({ word, category }),
+    }),
+  deleteWord: (wordId) =>
+    request(`/api/words/${wordId}`, { method: "DELETE" }),
 
   getGroups: () => request("/api/groups"),
   saveGroup: (name, player_names) =>
